@@ -3,14 +3,18 @@ package com.akshat.reelscounter
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
@@ -21,17 +25,17 @@ import android.widget.TextView
 class OverlayService : Service() {
 
     companion object {
-        const val ACTION_INSTAGRAM_FOREGROUND = "com.akshat.reelscounter.INSTAGRAM_FOREGROUND"
-        const val ACTION_INSTAGRAM_BACKGROUND = "com.akshat.reelscounter.INSTAGRAM_BACKGROUND"
         const val ACTION_REEL_DETECTED = "com.akshat.reelscounter.REEL_DETECTED"
         const val CHANNEL_ID = "reels_overlay"
         private const val TAG = "OverlayService"
+        private const val POLL_INTERVAL = 1000L
+        private const val INSTAGRAM_PKG = "com.instagram.android"
         var isRunning = false
     }
 
     private lateinit var windowManager: WindowManager
     private lateinit var pillView: TextView
-    private lateinit var menuView: View
+    private val handler = Handler(Looper.getMainLooper())
 
     private var instagramVisible = false
     private var userHid = false
@@ -43,12 +47,7 @@ class OverlayService : Service() {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Broadcast received: ${intent.action}")
-            when (intent.action) {
-                ACTION_INSTAGRAM_FOREGROUND -> onInstagramOpen()
-                ACTION_INSTAGRAM_BACKGROUND -> onInstagramClose()
-                ACTION_REEL_DETECTED       -> onReelDetected()
-            }
+            if (intent.action == ACTION_REEL_DETECTED) refreshPill()
         }
     }
 
@@ -63,22 +62,101 @@ class OverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         setupPill()
 
-        val filter = IntentFilter().apply {
-            addAction(ACTION_INSTAGRAM_FOREGROUND)
-            addAction(ACTION_INSTAGRAM_BACKGROUND)
-            addAction(ACTION_REEL_DETECTED)
-        }
-        registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+        registerReceiver(
+            receiver,
+            IntentFilter(ACTION_REEL_DETECTED),
+            RECEIVER_NOT_EXPORTED
+        )
 
-        // Check if Instagram is already open
-        startService(Intent(this, AppWatcherService::class.java))
+        handler.post(pollRunnable)
     }
 
     override fun onDestroy() {
         isRunning = false
+        handler.removeCallbacks(pollRunnable)
+        setAccessibilityEnabled(false)
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
         try { windowManager.removeView(pillView) } catch (_: Exception) {}
         super.onDestroy()
+    }
+
+    // ── Foreground polling ───────────────────────────────────────────────────
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            val igForeground = isInstagramForeground()
+            if (igForeground && !instagramVisible) {
+                instagramVisible = true
+                userHid = false
+                setAccessibilityEnabled(true)
+                refreshPill()
+                Log.d(TAG, "Instagram opened — accessibility ON")
+            } else if (!igForeground && instagramVisible) {
+                instagramVisible = false
+                setAccessibilityEnabled(false)
+                refreshPill()
+                Log.d(TAG, "Instagram closed — accessibility OFF")
+            }
+            handler.postDelayed(this, POLL_INTERVAL)
+        }
+    }
+
+    private fun isInstagramForeground(): Boolean {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val now = System.currentTimeMillis()
+        val events = usm.queryEvents(now - 60_000L, now)
+        val event = UsageEvents.Event()
+        var lastPkg: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                lastPkg = event.packageName
+            }
+        }
+        return lastPkg == INSTAGRAM_PKG
+    }
+
+    private fun setAccessibilityEnabled(enable: Boolean) {
+        try {
+            val current = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: ""
+            val ourService = "$packageName/$packageName.ReelDetectorService"
+            val hasOurs = current.contains(ourService)
+
+            if (enable && !hasOurs) {
+                val newValue = if (current.isEmpty()) ourService else "$current:$ourService"
+                Settings.Secure.putString(
+                    contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    newValue
+                )
+                Settings.Secure.putInt(
+                    contentResolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    1
+                )
+            } else if (!enable && hasOurs) {
+                val newValue = current.split(":")
+                    .filter { it != ourService }
+                    .joinToString(":")
+                Settings.Secure.putString(
+                    contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    newValue
+                )
+                if (newValue.isEmpty()) {
+                    Settings.Secure.putInt(
+                        contentResolver,
+                        Settings.Secure.ACCESSIBILITY_ENABLED,
+                        0
+                    )
+                }
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Can't toggle accessibility — WRITE_SECURE_SETTINGS not granted", e)
+        }
     }
 
     // ── Pill setup ───────────────────────────────────────────────────────────
@@ -140,35 +218,11 @@ class OverlayService : Service() {
         }
     }
 
-    // ── State changes ────────────────────────────────────────────────────────
-
-    private fun onInstagramOpen() {
-        Log.d(TAG, "Instagram OPEN — showing pill")
-        instagramVisible = true
-        userHid = false
-        refreshPill()
-    }
-
-    private fun onInstagramClose() {
-        instagramVisible = false
-        dismissMenu()
-        // Always go through refreshPill() — do NOT set visibility directly here.
-        // Setting it directly creates a race: if FOREGROUND and BACKGROUND arrive in
-        // the same millisecond burst (Instagram fires multiple window events on open),
-        // both queue a .post{}, and the last one wins by accident. With refreshPill()
-        // as the only path, the .post{} closure reads instagramVisible at execution
-        // time, so whatever state is true *when the UI thread runs* is what shows.
-        refreshPill()
-    }
-
-    private fun onReelDetected() {
-        refreshPill()
-    }
+    // ── Pill refresh ─────────────────────────────────────────────────────────
 
     private val refreshRunnable = Runnable {
         val count = CounterStore.getToday(applicationContext)
         val vis = instagramVisible && !userHid
-        Log.d(TAG, "refreshPill: count=$count igVisible=$instagramVisible userHid=$userHid → ${if (vis) "VISIBLE" else "GONE"}")
         pillView.text = "$count"
         pillView.visibility = if (vis) View.VISIBLE else View.GONE
     }
@@ -176,10 +230,6 @@ class OverlayService : Service() {
     private fun refreshPill() {
         pillView.removeCallbacks(refreshRunnable)
         pillView.post(refreshRunnable)
-    }
-
-    private fun dismissMenu() {
-        // placeholder for future context menu dismissal
     }
 
     // ── Notification ─────────────────────────────────────────────────────────
@@ -194,19 +244,10 @@ class OverlayService : Service() {
             .createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
-        val pauseIntent = PendingIntent.getBroadcast(
-            this, 0,
-            Intent(ReelDetectorService.ACTION_PAUSE).apply { `package` = packageName },
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        return Notification.Builder(this, CHANNEL_ID)
+    private fun buildNotification(): Notification =
+        Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Reels Counter")
             .setContentText("Counting your reels…")
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .addAction(Notification.Action.Builder(
-                null, "Pause (for banking apps)", pauseIntent
-            ).build())
             .build()
-    }
 }

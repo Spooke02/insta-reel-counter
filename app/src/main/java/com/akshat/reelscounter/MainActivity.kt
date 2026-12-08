@@ -7,7 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
-import android.view.accessibility.AccessibilityManager
+import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -29,14 +29,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val overlay = hasOverlayPermission()
+        val usage = hasUsageStatsPermission()
+        val secure = hasWriteSecureSettings()
+        Log.d("MainActivity", "perms: overlay=$overlay usage=$usage secure=$secure running=${OverlayService.isRunning}")
         updateUI()
 
-        // If all permissions are granted, start the overlay service and close
-        if (hasOverlayPermission() && hasUsageStatsPermission() && hasAccessibilityPermission()) {
+        if (overlay && usage && secure) {
             if (!OverlayService.isRunning) {
+                Log.d("MainActivity", "Starting OverlayService")
                 startForegroundService(Intent(this, OverlayService::class.java))
             }
-            // Close after a short delay so user sees "All set!" message
             btnAction.postDelayed({ finish() }, 800)
         }
     }
@@ -51,12 +54,12 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.text = "Step 2/3: Grant Usage Access so the app can detect when Instagram is open."
                 btnAction.text = "Grant Usage Access"
             }
-            !hasAccessibilityPermission() -> {
-                tvStatus.text = "Step 3/3: Enable Accessibility Service so the app can detect Reels."
-                btnAction.text = "Enable Accessibility Service"
+            !hasWriteSecureSettings() -> {
+                tvStatus.text = "Step 3/3: Grant via ADB (one-time):\n\nadb shell pm grant com.akshat.reelscounter android.permission.WRITE_SECURE_SETTINGS\n\nThis lets the app auto-disable accessibility when you leave Instagram, so banking apps work fine."
+                btnAction.text = "Open App Settings"
             }
             else -> {
-                tvStatus.text = "✅ All set! The counter is running. You can close this screen."
+                tvStatus.text = "✅ All set! The counter is running.\n\nAccessibility auto-enables on Instagram and auto-disables when you leave — banking apps will work normally."
                 btnAction.text = "Close"
             }
         }
@@ -65,17 +68,19 @@ class MainActivity : AppCompatActivity() {
     private fun handleButtonClick() {
         when {
             !hasOverlayPermission() -> {
-                val intent = Intent(
+                startActivity(Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:$packageName")
-                )
-                startActivity(intent)
+                ))
             }
             !hasUsageStatsPermission() -> {
                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
-            !hasAccessibilityPermission() -> {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            !hasWriteSecureSettings() -> {
+                startActivity(Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                ))
             }
             else -> finish()
         }
@@ -94,12 +99,13 @@ class MainActivity : AppCompatActivity() {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    private fun hasAccessibilityPermission(): Boolean {
-        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
-        val enabledServices = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return enabledServices.contains(packageName)
+    private fun hasWriteSecureSettings(): Boolean {
+        return try {
+            val current = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+            Settings.Secure.putString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, current)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
     }
 }

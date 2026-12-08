@@ -1,83 +1,29 @@
 package com.akshat.reelscounter
 
 import android.accessibilityservice.AccessibilityService
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Sole authority for show/hide events.
- * - TYPE_WINDOW_STATE_CHANGED from non-Instagram packages → BACKGROUND broadcast
- * - TYPE_WINDOW_STATE_CHANGED from Instagram → FOREGROUND broadcast + reel check
- * - TYPE_VIEW_SCROLLED in Instagram → reel detection via node tree walk
+ * Only counts reels via scroll events. Foreground/background detection
+ * is handled by OverlayService via UsageStatsManager, which also toggles
+ * this service on/off so banking apps never see it enabled.
  */
 class ReelDetectorService : AccessibilityService() {
 
     companion object {
-        const val INSTAGRAM_PKG = "com.instagram.android"
-        const val ACTION_PAUSE = "com.akshat.reelscounter.PAUSE_DETECTOR"
         private const val TAG = "ReelDetector"
+        private const val INSTAGRAM_PKG = "com.instagram.android"
     }
 
-    private var instagramWasActive = false
     private var lastReelId = ""
-
-    private val pauseReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Pause requested — calling disableSelf()")
-            disableSelf()
-        }
-    }
-
-    override fun onServiceConnected() {
-        super.onServiceConnected()
-        registerReceiver(pauseReceiver, IntentFilter(ACTION_PAUSE), RECEIVER_NOT_EXPORTED)
-    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        val pkg = event.packageName?.toString()
-
-        // Window changed to something other than Instagram
-        // Ignore our own package (overlay pill fires window events) and system packages
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            && pkg != INSTAGRAM_PKG
-            && !pkg.isNullOrEmpty()
-            && pkg != "android"
-            && pkg != "com.android.systemui"
-            && pkg != packageName) {
-            if (instagramWasActive) {
-                Log.d(TAG, "Instagram BACKGROUND: pkg=$pkg class=${event.className}")
-                instagramWasActive = false
-                sendBroadcast(Intent(OverlayService.ACTION_INSTAGRAM_BACKGROUND).apply {
-                    `package` = packageName
-                })
-            }
-            return
-        }
-
-        if (pkg != INSTAGRAM_PKG) return
-
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_SCROLLED        -> handleScroll(event)
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> handleWindowState(event)
-        }
-    }
-
-    private fun handleWindowState(event: AccessibilityEvent) {
-        instagramWasActive = true
-        Log.d(TAG, "Instagram FOREGROUND: ${event.className}")
-        sendBroadcast(Intent(OverlayService.ACTION_INSTAGRAM_FOREGROUND).apply {
-            `package` = packageName
-        })
-    }
-
-    private fun handleScroll(event: AccessibilityEvent) {
-        if (!instagramWasActive) return
+        if (event.packageName?.toString() != INSTAGRAM_PKG) return
+        if (event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
         checkForReel(event.source)
     }
 
@@ -99,7 +45,6 @@ class ReelDetectorService : AccessibilityService() {
         }
     }
 
-    // Returns a stable ID for the current reel, or null if not on a reel
     private fun findReelId(node: AccessibilityNodeInfo, depth: Int): String? {
         if (depth > 5) return null
         val desc = node.contentDescription?.toString() ?: ""
@@ -116,12 +61,5 @@ class ReelDetectorService : AccessibilityService() {
         return null
     }
 
-    override fun onInterrupt() {
-        // Phone call or dialog — do NOT send BACKGROUND here.
-    }
-
-    override fun onDestroy() {
-        try { unregisterReceiver(pauseReceiver) } catch (_: Exception) {}
-        super.onDestroy()
-    }
+    override fun onInterrupt() {}
 }
