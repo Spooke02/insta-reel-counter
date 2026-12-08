@@ -39,6 +39,7 @@ class OverlayService : Service() {
 
     private var instagramVisible = false
     private var userHid = false
+    private var lastQueryTime = 0L
 
     // Drag state
     private var initialX = 0; private var initialY = 0
@@ -84,15 +85,14 @@ class OverlayService : Service() {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            val igForeground = isInstagramForeground()
-            if (igForeground && !instagramVisible) {
-                instagramVisible = true
+            val wasForeground = instagramVisible
+            isInstagramForeground() // updates instagramVisible
+            if (instagramVisible && !wasForeground) {
                 userHid = false
                 setAccessibilityEnabled(true)
                 refreshPill()
                 Log.d(TAG, "Instagram opened — accessibility ON")
-            } else if (!igForeground && instagramVisible) {
-                instagramVisible = false
+            } else if (!instagramVisible && wasForeground) {
                 setAccessibilityEnabled(false)
                 refreshPill()
                 Log.d(TAG, "Instagram closed — accessibility OFF")
@@ -104,16 +104,24 @@ class OverlayService : Service() {
     private fun isInstagramForeground(): Boolean {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val now = System.currentTimeMillis()
-        val events = usm.queryEvents(now - 60_000L, now)
+        // Query only since last poll to catch new ACTIVITY_RESUMED events;
+        // on first run, look back 5s to pick up the current foreground app.
+        val since = if (lastQueryTime == 0L) now - 5_000L else lastQueryTime
+        lastQueryTime = now
+        val events = usm.queryEvents(since, now)
         val event = UsageEvents.Event()
-        var lastPkg: String? = null
+        var newForeground: String? = null
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                lastPkg = event.packageName
+                newForeground = event.packageName
             }
         }
-        return lastPkg == INSTAGRAM_PKG
+        // Only change state when a new app actually came to foreground
+        if (newForeground != null) {
+            instagramVisible = newForeground == INSTAGRAM_PKG
+        }
+        return instagramVisible
     }
 
     private fun setAccessibilityEnabled(enable: Boolean) {
