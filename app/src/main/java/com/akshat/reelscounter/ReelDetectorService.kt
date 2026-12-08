@@ -18,7 +18,14 @@ class ReelDetectorService : AccessibilityService() {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
         if (pkg !in SupportedApps.PACKAGES) return
-        if (event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
+        val type = event.eventType
+        val dominated = when (pkg) {
+            "com.google.android.youtube" ->
+                type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                        || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            else -> type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        }
+        if (!dominated) return
         checkForReel(event.source, pkg)
     }
 
@@ -30,7 +37,7 @@ class ReelDetectorService : AccessibilityService() {
             lastReelId = reelId
             CounterStore.increment(applicationContext, pkg)
             val appName = SupportedApps.BY_PKG[pkg]?.label ?: pkg
-            Log.d(TAG, "$appName: $reelId")
+            Log.i(TAG, "$appName: $reelId")
             sendBroadcast(Intent(OverlayService.ACTION_REEL_DETECTED).apply {
                 this.`package` = packageName
                 putExtra("pkg", pkg)
@@ -51,11 +58,11 @@ class ReelDetectorService : AccessibilityService() {
                 if (desc.startsWith("Reel by ", ignoreCase = true)) return desc
             }
             "com.google.android.youtube" -> {
-                // Shorts player: look for reel-related viewIds with content
-                if ((viewId.contains("reel") || viewId.contains("shorts")) && desc.length > 3)
-                    return "yt:$desc"
-                // Channel handle in Shorts feed
-                if (desc.startsWith("@") && desc.length in 3..80)
+                // Video title: android.view.View with non-UI text, not a channel or button label
+                val cls = node.className?.toString() ?: ""
+                if (cls == "android.view.View" && desc.length > 5
+                    && !desc.startsWith("Public") && !desc.contains("views")
+                    && !isUiLabel(desc))
                     return "yt:$desc"
             }
             "com.snapchat.android" -> {
