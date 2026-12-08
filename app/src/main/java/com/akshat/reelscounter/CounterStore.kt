@@ -1,89 +1,143 @@
 package com.akshat.reelscounter
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.text.SimpleDateFormat
 import java.util.*
 
 object CounterStore {
-    private const val PREFS_NAME = "reels_counter"
-    private const val KEY_TODAY = "count_today"
-    private const val KEY_WEEK = "count_week"
-    private const val KEY_ALL_TIME = "count_all_time"
-    private const val KEY_LAST_DATE = "last_date"
-    private const val KEY_WEEK_START = "week_start"
+    private const val PREFS = "reels_counter_v2"
+    private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+    private fun prefs(ctx: Context): SharedPreferences =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun today(): String = dateFormat.format(Date())
+    private fun today(): String = dateFmt.format(Date())
 
-    private fun weekStart(): String {
-        val cal = Calendar.getInstance()
-        cal.set(Calendar.DAY_OF_WEEK, cal.firstDayOfWeek)
-        return dateFormat.format(cal.time)
+    // ── Per-app daily count ──────────────────────────────────────────────────
+
+    private fun dayKey(date: String, pkg: String) = "count_${date}_$pkg"
+
+    fun increment(ctx: Context, pkg: String) {
+        val p = prefs(ctx)
+        val d = today()
+        val key = dayKey(d, pkg)
+        p.edit().putInt(key, p.getInt(key, 0) + 1).apply()
+        ensureDateTracked(p, d)
     }
 
-    private fun rolloverIfNeeded(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val lastDate = prefs.getString(KEY_LAST_DATE, "") ?: ""
-        val todayStr = today()
-        val weekStartStr = weekStart()
-        val storedWeekStart = prefs.getString(KEY_WEEK_START, weekStartStr) ?: weekStartStr
+    fun getToday(ctx: Context, pkg: String): Int =
+        prefs(ctx).getInt(dayKey(today(), pkg), 0)
 
-        if (lastDate != todayStr) {
-            val editor = prefs.edit()
-            // New day — reset today counter
-            editor.putInt(KEY_TODAY, 0)
-            editor.putString(KEY_LAST_DATE, todayStr)
+    fun getTodayAll(ctx: Context): Int =
+        SupportedApps.PACKAGES.sumOf { getToday(ctx, it) }
 
-            // New week — reset week counter
-            if (storedWeekStart != weekStartStr) {
-                editor.putInt(KEY_WEEK, 0)
-                editor.putString(KEY_WEEK_START, weekStartStr)
-            }
-            editor.apply()
+    fun getDay(ctx: Context, date: String, pkg: String): Int =
+        prefs(ctx).getInt(dayKey(date, pkg), 0)
+
+    fun getDayAll(ctx: Context, date: String): Int =
+        SupportedApps.PACKAGES.sumOf { getDay(ctx, date, it) }
+
+    // ── Time tracking (seconds per app per day) ──────────────────────────────
+
+    private fun timeKey(date: String, pkg: String) = "time_${date}_$pkg"
+
+    fun addTime(ctx: Context, pkg: String, seconds: Int) {
+        val p = prefs(ctx)
+        val d = today()
+        val key = timeKey(d, pkg)
+        p.edit().putInt(key, p.getInt(key, 0) + seconds).apply()
+        ensureDateTracked(p, d)
+    }
+
+    fun getTimeToday(ctx: Context, pkg: String): Int =
+        prefs(ctx).getInt(timeKey(today(), pkg), 0)
+
+    fun getTimeTodayAll(ctx: Context): Int =
+        SupportedApps.PACKAGES.sumOf { getTimeToday(ctx, it) }
+
+    fun getTimeDay(ctx: Context, date: String, pkg: String): Int =
+        prefs(ctx).getInt(timeKey(date, pkg), 0)
+
+    fun getTimeDayAll(ctx: Context, date: String): Int =
+        SupportedApps.PACKAGES.sumOf { getTimeDay(ctx, date, it) }
+
+    // ── History (last N days) ────────────────────────────────────────────────
+
+    fun getLastNDays(n: Int): List<String> {
+        val cal = Calendar.getInstance()
+        return (0 until n).map {
+            val d = dateFmt.format(cal.time)
+            cal.add(Calendar.DAY_OF_YEAR, -1)
+            d
         }
     }
 
-    fun increment(context: Context) {
-        rolloverIfNeeded(context)
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val today = prefs.getInt(KEY_TODAY, 0) + 1
-        val week = prefs.getInt(KEY_WEEK, 0) + 1
-        val allTime = prefs.getInt(KEY_ALL_TIME, 0) + 1
-        prefs.edit()
-            .putInt(KEY_TODAY, today)
-            .putInt(KEY_WEEK, week)
-            .putInt(KEY_ALL_TIME, allTime)
-            .apply()
+    fun getAllTime(ctx: Context): Int {
+        val p = prefs(ctx)
+        return p.all.entries
+            .filter { it.key.startsWith("count_") }
+            .sumOf { (it.value as? Int) ?: 0 }
     }
 
-    fun getToday(context: Context): Int {
-        rolloverIfNeeded(context)
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt(KEY_TODAY, 0)
+    fun getAllTimeForApp(ctx: Context, pkg: String): Int {
+        val p = prefs(ctx)
+        return p.all.entries
+            .filter { it.key.startsWith("count_") && it.key.endsWith("_$pkg") }
+            .sumOf { (it.value as? Int) ?: 0 }
     }
 
-    fun getWeek(context: Context): Int {
-        rolloverIfNeeded(context)
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt(KEY_WEEK, 0)
+    fun getAllTimeSeconds(ctx: Context): Int {
+        val p = prefs(ctx)
+        return p.all.entries
+            .filter { it.key.startsWith("time_") }
+            .sumOf { (it.value as? Int) ?: 0 }
     }
 
-    fun getAllTime(context: Context): Int {
-        rolloverIfNeeded(context)
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt(KEY_ALL_TIME, 0)
+    // ── Week ─────────────────────────────────────────────────────────────────
+
+    fun getWeek(ctx: Context): Int {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_WEEK, cal.firstDayOfWeek)
+        return getLastNDays(7).sumOf { getDayAll(ctx, it) }
     }
 
-    fun resetToday(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val todayCount = prefs.getInt(KEY_TODAY, 0)
-        val weekCount = (prefs.getInt(KEY_WEEK, 0) - todayCount).coerceAtLeast(0)
-        val allTime = (prefs.getInt(KEY_ALL_TIME, 0) - todayCount).coerceAtLeast(0)
-        prefs.edit()
-            .putInt(KEY_TODAY, 0)
-            .putInt(KEY_WEEK, weekCount)
-            .putInt(KEY_ALL_TIME, allTime)
-            .apply()
+    // ── Migrate old data ─────────────────────────────────────────────────────
+
+    fun migrateIfNeeded(ctx: Context) {
+        val oldPrefs = ctx.getSharedPreferences("reels_counter", Context.MODE_PRIVATE)
+        val oldToday = oldPrefs.getInt("count_today", 0)
+        val oldAll = oldPrefs.getInt("count_all_time", 0)
+        if (oldAll > 0) {
+            val p = prefs(ctx)
+            val d = today()
+            val igPkg = "com.instagram.android"
+            p.edit()
+                .putInt(dayKey(d, igPkg), oldToday + p.getInt(dayKey(d, igPkg), 0))
+                .apply()
+            oldPrefs.edit().putInt("count_all_time", 0).apply()
+        }
     }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+
+    private fun ensureDateTracked(p: SharedPreferences, date: String) {
+        val dates = p.getStringSet("tracked_dates", mutableSetOf()) ?: mutableSetOf()
+        if (!dates.contains(date)) {
+            p.edit().putStringSet("tracked_dates", dates + date).apply()
+        }
+    }
+
+    fun formatTime(totalSeconds: Int): String {
+        val h = totalSeconds / 3600
+        val m = (totalSeconds % 3600) / 60
+        return when {
+            h > 0 -> "${h}h ${m}m"
+            m > 0 -> "${m}m"
+            else -> "<1m"
+        }
+    }
+
+    // backward compat
+    fun getToday(ctx: Context): Int = getTodayAll(ctx)
 }

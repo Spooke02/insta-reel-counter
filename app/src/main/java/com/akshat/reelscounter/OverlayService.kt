@@ -3,6 +3,7 @@ package com.akshat.reelscounter
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -29,7 +30,6 @@ class OverlayService : Service() {
         const val CHANNEL_ID = "reels_overlay"
         private const val TAG = "OverlayService"
         private const val POLL_INTERVAL = 1000L
-        private const val INSTAGRAM_PKG = "com.instagram.android"
         var isRunning = false
     }
 
@@ -37,11 +37,10 @@ class OverlayService : Service() {
     private lateinit var pillView: TextView
     private val handler = Handler(Looper.getMainLooper())
 
-    private var instagramVisible = false
+    private var currentAppPkg: String? = null // which supported app is foreground
     private var userHid = false
     private var lastQueryTime = 0L
 
-    // Drag state
     private var initialX = 0; private var initialY = 0
     private var initialTouchX = 0f; private var initialTouchY = 0f
     private var isDragging = false
@@ -63,12 +62,7 @@ class OverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         setupPill()
 
-        registerReceiver(
-            receiver,
-            IntentFilter(ACTION_REEL_DETECTED),
-            RECEIVER_NOT_EXPORTED
-        )
-
+        registerReceiver(receiver, IntentFilter(ACTION_REEL_DETECTED), RECEIVER_NOT_EXPORTED)
         handler.post(pollRunnable)
     }
 
@@ -85,27 +79,40 @@ class OverlayService : Service() {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            val wasForeground = instagramVisible
-            isInstagramForeground() // updates instagramVisible
-            if (instagramVisible && !wasForeground) {
+            val wasPkg = currentAppPkg
+            pollForeground()
+            val nowPkg = currentAppPkg
+
+            if (nowPkg != null && wasPkg == null) {
+                // Supported app came to foreground
                 userHid = false
                 setAccessibilityEnabled(true)
                 refreshPill()
-                Log.d(TAG, "Instagram opened — accessibility ON")
-            } else if (!instagramVisible && wasForeground) {
+                Log.i(TAG, "${SupportedApps.BY_PKG[nowPkg]?.label} opened — accessibility ON")
+            } else if (nowPkg == null && wasPkg != null) {
+                // Left all supported apps
                 setAccessibilityEnabled(false)
                 refreshPill()
-                Log.d(TAG, "Instagram closed — accessibility OFF")
+                Log.i(TAG, "${SupportedApps.BY_PKG[wasPkg]?.label} closed — accessibility OFF")
+            } else if (nowPkg != null && nowPkg != wasPkg) {
+                // Switched between supported apps
+                userHid = false
+                refreshPill()
+                Log.i(TAG, "Switched to ${SupportedApps.BY_PKG[nowPkg]?.label}")
             }
+
+            // Track time spent in supported app
+            if (nowPkg != null) {
+                CounterStore.addTime(applicationContext, nowPkg, (POLL_INTERVAL / 1000).toInt())
+            }
+
             handler.postDelayed(this, POLL_INTERVAL)
         }
     }
 
-    private fun isInstagramForeground(): Boolean {
+    private fun pollForeground() {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val now = System.currentTimeMillis()
-        // Query only since last poll to catch new ACTIVITY_RESUMED events;
-        // on first run, look back 5s to pick up the current foreground app.
         val since = if (lastQueryTime == 0L) now - 5_000L else lastQueryTime
         lastQueryTime = now
         val events = usm.queryEvents(since, now)
@@ -113,53 +120,33 @@ class OverlayService : Service() {
         var newForeground: String? = null
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
+                && event.packageName != packageName) {
                 newForeground = event.packageName
             }
         }
-        // Only change state when a new app actually came to foreground
         if (newForeground != null) {
-            instagramVisible = newForeground == INSTAGRAM_PKG
+            currentAppPkg = if (newForeground in SupportedApps.PACKAGES) newForeground else null
         }
-        return instagramVisible
     }
 
     private fun setAccessibilityEnabled(enable: Boolean) {
         try {
             val current = Settings.Secure.getString(
-                contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ) ?: ""
             val ourService = "$packageName/$packageName.ReelDetectorService"
             val hasOurs = current.contains(ourService)
 
             if (enable && !hasOurs) {
                 val newValue = if (current.isEmpty()) ourService else "$current:$ourService"
-                Settings.Secure.putString(
-                    contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    newValue
-                )
-                Settings.Secure.putInt(
-                    contentResolver,
-                    Settings.Secure.ACCESSIBILITY_ENABLED,
-                    1
-                )
+                Settings.Secure.putString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, newValue)
+                Settings.Secure.putInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
             } else if (!enable && hasOurs) {
-                val newValue = current.split(":")
-                    .filter { it != ourService }
-                    .joinToString(":")
-                Settings.Secure.putString(
-                    contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    newValue
-                )
+                val newValue = current.split(":").filter { it != ourService }.joinToString(":")
+                Settings.Secure.putString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, newValue)
                 if (newValue.isEmpty()) {
-                    Settings.Secure.putInt(
-                        contentResolver,
-                        Settings.Secure.ACCESSIBILITY_ENABLED,
-                        0
-                    )
+                    Settings.Secure.putInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
                 }
             }
         } catch (e: SecurityException) {
@@ -167,7 +154,7 @@ class OverlayService : Service() {
         }
     }
 
-    // ── Pill setup ───────────────────────────────────────────────────────────
+    // ── Pill ─────────────────────────────────────────────────────────────────
 
     private fun setupPill() {
         pillView = TextView(this).apply {
@@ -200,37 +187,29 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = lp.x; initialY = lp.y
                     initialTouchX = event.rawX; initialTouchY = event.rawY
-                    isDragging = false
-                    true
+                    isDragging = false; true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - initialTouchX
                     val dy = event.rawY - initialTouchY
                     if (!isDragging && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) isDragging = true
                     if (isDragging) {
-                        lp.x = initialX + dx.toInt()
-                        lp.y = initialY + dy.toInt()
+                        lp.x = initialX + dx.toInt(); lp.y = initialY + dy.toInt()
                         windowManager.updateViewLayout(view, lp)
-                    }
-                    true
+                    }; true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
-                        userHid = true
-                        refreshPill()
-                    }
-                    true
+                    if (!isDragging) { userHid = true; refreshPill() }; true
                 }
                 else -> false
             }
         }
     }
 
-    // ── Pill refresh ─────────────────────────────────────────────────────────
-
     private val refreshRunnable = Runnable {
-        val count = CounterStore.getToday(applicationContext)
-        val vis = instagramVisible && !userHid
+        val pkg = currentAppPkg
+        val count = if (pkg != null) CounterStore.getToday(applicationContext, pkg) else 0
+        val vis = currentAppPkg != null && !userHid
         pillView.text = "$count"
         pillView.visibility = if (vis) View.VISIBLE else View.GONE
     }
@@ -243,19 +222,20 @@ class OverlayService : Service() {
     // ── Notification ─────────────────────────────────────────────────────────
 
     private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Reels Counter",
-            NotificationManager.IMPORTANCE_MIN
-        ).apply { description = "Keeps the counter overlay running" }
-        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
-            .createNotificationChannel(channel)
+        val channel = NotificationChannel(CHANNEL_ID, "Reels Counter", NotificationManager.IMPORTANCE_MIN)
+            .apply { description = "Keeps the counter overlay running" }
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification =
-        Notification.Builder(this, CHANNEL_ID)
+    private fun buildNotification(): Notification {
+        val pi = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Reels Counter")
-            .setContentText("Counting your reels…")
+            .setContentText("Tracking short videos")
             .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentIntent(pi)
             .build()
+    }
 }

@@ -3,6 +3,12 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
 android {
     namespace 'com.akshat.reelscounter'
     compileSdk 35
@@ -15,8 +21,18 @@ android {
         versionName "1.0"
     }
 
+    signingConfigs {
+        release {
+            storeFile rootProject.file(keystoreProperties['STORE_FILE'] ?: 'release-keystore.jks')
+            storePassword keystoreProperties['STORE_PASSWORD'] ?: ''
+            keyAlias keystoreProperties['KEY_ALIAS'] ?: 'release'
+            keyPassword keystoreProperties['STORE_PASSWORD'] ?: ''
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
