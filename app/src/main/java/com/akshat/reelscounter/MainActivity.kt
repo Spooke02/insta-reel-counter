@@ -1,5 +1,6 @@
 package com.akshat.reelscounter
 
+import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
@@ -34,6 +35,8 @@ class MainActivity : AppCompatActivity() {
 
         btnAction.setOnClickListener { handleButtonClick() }
         CounterStore.migrateIfNeeded(this)
+
+        if (!hasSeenDisclosure()) showAccessibilityDisclosure()
     }
 
     override fun onResume() {
@@ -54,6 +57,35 @@ class MainActivity : AppCompatActivity() {
             tvStatus.visibility = View.VISIBLE
             updatePermissionUI()
         }
+    }
+
+    // ── Accessibility Disclosure ─────────────────────────────────────────────
+
+    private fun hasSeenDisclosure(): Boolean =
+        getSharedPreferences("prefs", MODE_PRIVATE).getBoolean("disclosure_seen", false)
+
+    private fun showAccessibilityDisclosure() {
+        AlertDialog.Builder(this)
+            .setTitle("How Reel Counter Works")
+            .setMessage(
+                "This app uses Android's Accessibility Service to detect when you scroll " +
+                "to a new short video in Instagram, YouTube, or Snapchat.\n\n" +
+                "What it does:\n" +
+                "• Detects video scroll events to count videos watched\n" +
+                "• Automatically enables only while a supported app is open\n\n" +
+                "What it does NOT do:\n" +
+                "• Does not collect or share any personal data\n" +
+                "• Does not read text, messages, or passwords\n" +
+                "• Does not send any data to external servers\n\n" +
+                "All processing happens locally on your device. " +
+                "No data ever leaves your phone."
+            )
+            .setPositiveButton("I Understand") { _, _ ->
+                getSharedPreferences("prefs", MODE_PRIVATE)
+                    .edit().putBoolean("disclosure_seen", true).apply()
+            }
+            .setCancelable(false)
+            .show()
     }
 
     // ── Permission UI ────────────────────────────────────────────────────────
