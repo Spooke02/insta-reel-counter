@@ -40,6 +40,7 @@ class OverlayService : Service() {
     private var currentAppPkg: String? = null // which supported app is foreground
     private var userHid = false
     private var lastQueryTime = 0L
+    private var canAutoToggle = false
 
     private var initialX = 0; private var initialY = 0
     private var initialTouchX = 0f; private var initialTouchY = 0f
@@ -62,6 +63,7 @@ class OverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         setupPill()
 
+        canAutoToggle = hasWriteSecureSettings()
         registerReceiver(receiver, IntentFilter(ACTION_REEL_DETECTED), RECEIVER_NOT_EXPORTED)
         handler.post(pollRunnable)
     }
@@ -69,7 +71,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         isRunning = false
         handler.removeCallbacks(pollRunnable)
-        setAccessibilityEnabled(false)
+        if (canAutoToggle) setAccessibilityEnabled(false)
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
         try { windowManager.removeView(pillView) } catch (_: Exception) {}
         super.onDestroy()
@@ -84,16 +86,14 @@ class OverlayService : Service() {
             val nowPkg = currentAppPkg
 
             if (nowPkg != null && wasPkg == null) {
-                // Supported app came to foreground
                 userHid = false
-                setAccessibilityEnabled(true)
+                if (canAutoToggle) setAccessibilityEnabled(true)
                 refreshPill()
-                Log.i(TAG, "${SupportedApps.BY_PKG[nowPkg]?.label} opened — accessibility ON")
+                Log.i(TAG, "${SupportedApps.BY_PKG[nowPkg]?.label} opened")
             } else if (nowPkg == null && wasPkg != null) {
-                // Left all supported apps
-                setAccessibilityEnabled(false)
+                if (canAutoToggle) setAccessibilityEnabled(false)
                 refreshPill()
-                Log.i(TAG, "${SupportedApps.BY_PKG[wasPkg]?.label} closed — accessibility OFF")
+                Log.i(TAG, "${SupportedApps.BY_PKG[wasPkg]?.label} closed")
             } else if (nowPkg != null && nowPkg != wasPkg) {
                 // Switched between supported apps
                 userHid = false
@@ -151,6 +151,16 @@ class OverlayService : Service() {
             }
         } catch (e: SecurityException) {
             Log.w(TAG, "Can't toggle accessibility — WRITE_SECURE_SETTINGS not granted", e)
+        }
+    }
+
+    private fun hasWriteSecureSettings(): Boolean {
+        return try {
+            val current = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+            Settings.Secure.putString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, current)
+            true
+        } catch (_: SecurityException) {
+            false
         }
     }
 

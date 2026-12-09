@@ -41,7 +41,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val allGranted = hasOverlayPermission() && hasUsageStatsPermission() && hasWriteSecureSettings()
+        val allGranted = hasOverlayPermission() && hasUsageStatsPermission() && isAccessibilityEnabled()
 
         if (allGranted) {
             btnAction.visibility = View.GONE
@@ -72,7 +72,7 @@ class MainActivity : AppCompatActivity() {
                 "to a new short video in Instagram, YouTube, or Snapchat.\n\n" +
                 "What it does:\n" +
                 "• Detects video scroll events to count videos watched\n" +
-                "• Automatically enables only while a supported app is open\n\n" +
+                "• Only processes events from Instagram, YouTube, and Snapchat\n\n" +
                 "What it does NOT do:\n" +
                 "• Does not collect or share any personal data\n" +
                 "• Does not read text, messages, or passwords\n" +
@@ -100,9 +100,9 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.text = "Step 2/3: Grant Usage Access so the app detects when Instagram/YouTube/Snapchat is open."
                 btnAction.text = "Grant Usage Access"
             }
-            !hasWriteSecureSettings() -> {
-                tvStatus.text = "Step 3/3: Run this ADB command (one-time):\n\nadb shell pm grant com.akshat.reelscounter android.permission.WRITE_SECURE_SETTINGS\n\nThis auto-disables accessibility when you leave supported apps, so banking apps work fine."
-                btnAction.text = "Open App Settings"
+            !isAccessibilityEnabled() -> {
+                tvStatus.text = "Step 3/3: Enable the Reel Counter accessibility service.\n\nGo to: Settings → Accessibility → Installed apps → Reel Counter → Enable"
+                btnAction.text = "Open Accessibility Settings"
             }
         }
     }
@@ -113,9 +113,7 @@ class MainActivity : AppCompatActivity() {
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")
             ))
             !hasUsageStatsPermission() -> startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-            !hasWriteSecureSettings() -> startActivity(Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")
-            ))
+            !isAccessibilityEnabled() -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
     }
 
@@ -298,13 +296,8 @@ class MainActivity : AppCompatActivity() {
         ) == AppOpsManager.MODE_ALLOWED
     }
 
-    private fun hasWriteSecureSettings(): Boolean {
-        return try {
-            val current = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
-            Settings.Secure.putString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, current)
-            true
-        } catch (_: SecurityException) {
-            false
-        }
+    private fun isAccessibilityEnabled(): Boolean {
+        val services = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+        return services.contains("$packageName/$packageName.ReelDetectorService")
     }
 }
